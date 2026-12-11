@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/github/gh-stack/internal/config"
@@ -778,4 +779,183 @@ func TestInit_TwoPassValidation_InvalidRefName(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidArgs)
 	assert.Contains(t, output, "invalid branch name")
 	assert.Empty(t, created, "no branches should be created when an arg has an invalid ref name")
+}
+
+// ancestorMock returns an AncestorBranchesFn backed by a fixed table keyed by
+// the head ref.
+func ancestorMock(t *testing.T, table map[string][]git.AncestorBranch) func(string, string) ([]git.AncestorBranch, error) {
+	return func(head, base string) ([]git.AncestorBranch, error) {
+		assert.Equal(t, "refs/heads/main", base)
+		return table[head], nil
+	}
+}
+
+type selectCall struct {
+	prompt  string
+	def     string
+	options []string
+}
+
+func TestInit_Interactive_DetectsParentChain(t *testing.T) {
+	gitDir := t.TempDir()
+	restore := git.SetOps(&git.MockOps{
+		GitDirFn:        func() (string, error) { return gitDir, nil },
+		DefaultBranchFn: func() (string, error) { return "main", nil },
+		CurrentBranchFn: func() (string, error) { return "feat/ui", nil },
+		BranchExistsFn:  func(string) (bool, error) { return true, nil },
+		AncestorBranchesFn: ancestorMock(t, map[string][]git.AncestorBranch{
+			"refs/heads/feat/ui": {
+				{Name: "feat/auth", Distance: 5},
+				{Name: "main", Distance: 7},
+				{Name: "feat/api", Distance: 2},
+			},
+			"refs/heads/feat/api": {{Name: "feat/auth", Distance: 3}},
+		}),
+		CreateBranchFn: func(string, string) error {
+			t.Fatal("adopting existing branches must not create any")
+			return nil
+		},
+	})
+	defer restore()
+
+	cfg, outR, errR := config.NewTestConfig()
+	cfg.ForceInteractive = true
+	var calls []selectCall
+	cfg.SelectFn = func(prompt, def string, options []string) (int, error) {
+		calls = append(calls, selectCall{prompt, def, options})
+		return 0, nil
+	}
+
+	err := runInit(cfg, &initOptions{})
+	output := collectOutput(cfg, outR, errR)
+	require.NoError(t, err, output)
+
+	require.Len(t, calls, 3)
+	assert.Equal(t, selectCall{
+		prompt:  "Choose a parent branch for feat/ui:",
+		def:     "feat/api",
+		options: []string{"feat/api", "feat/auth", "main (trunk)"},
+	}, calls[1], "nearest ancestor first, trunk last")
+	assert.Equal(t, selectCall{
+		prompt:  "Choose a parent branch for feat/api:",
+		def:     "feat/auth",
+		options: []string{"feat/auth", "main (trunk)"},
+	}, calls[2])
+
+	assert.Contains(t, output, "Adopted 3 branches")
+	sf, err := stack.Load(gitDir)
+	require.NoError(t, err)
+	require.Len(t, sf.Stacks, 1)
+	assert.Equal(t, []string{"feat/auth", "feat/api", "feat/ui"}, sf.Stacks[0].BranchNames())
+}
+
+func TestInit_Interactive_TrunkEndsParentChain(t *testing.T) {
+	gitDir := t.TempDir()
+	restore := git.SetOps(&git.MockOps{
+		GitDirFn:        func() (string, error) { return gitDir, nil },
+		DefaultBranchFn: func() (string, error) { return "main", nil },
+		CurrentBranchFn: func() (string, error) { return "feat/ui", nil },
+		BranchExistsFn:  func(string) (bool, error) { return true, nil },
+		AncestorBranchesFn: ancestorMock(t, map[string][]git.AncestorBranch{
+			"refs/heads/feat/ui":  {{Name: "feat/api", Distance: 1}, {Name: "feat/auth", Distance: 2}},
+			"refs/heads/feat/api": {{Name: "feat/auth", Distance: 1}},
+		}),
+	})
+	defer restore()
+
+	cfg, outR, errR := config.NewTestConfig()
+	cfg.ForceInteractive = true
+	cfg.SelectFn = func(prompt, def string, options []string) (int, error) {
+		if prompt == "Choose a parent branch for feat/api:" {
+			return len(options) - 1, nil // trunk
+		}
+		return 0, nil
+	}
+
+	err := runInit(cfg, &initOptions{})
+	output := collectOutput(cfg, outR, errR)
+	require.NoError(t, err, output)
+
+	sf, err := stack.Load(gitDir)
+	require.NoError(t, err)
+	require.Len(t, sf.Stacks, 1)
+	assert.Equal(t, []string{"feat/api", "feat/ui"}, sf.Stacks[0].BranchNames())
+}
+
+func TestInit_Interactive_ParentChainStopsAtStackedBranch(t *testing.T) {
+	gitDir := t.TempDir()
+	require.NoError(t, stack.Save(gitDir, &stack.StackFile{
+		SchemaVersion: 1,
+		Stacks: []stack.Stack{{
+			Trunk:    stack.BranchRef{Branch: "main"},
+			Branches: []stack.BranchRef{{Branch: "feat/auth"}},
+		}},
+	}))
+	restore := git.SetOps(&git.MockOps{
+		GitDirFn:        func() (string, error) { return gitDir, nil },
+		DefaultBranchFn: func() (string, error) { return "main", nil },
+		CurrentBranchFn: func() (string, error) { return "feat/ui", nil },
+		BranchExistsFn:  func(string) (bool, error) { return true, nil },
+		AncestorBranchesFn: ancestorMock(t, map[string][]git.AncestorBranch{
+			"refs/heads/feat/ui": {
+				{Name: "feat/api", Distance: 1},
+				{Name: "feat/auth", Distance: 2},
+				{Name: "feat/base", Distance: 4},
+			},
+			"refs/heads/feat/api": {
+				{Name: "feat/auth", Distance: 1},
+				{Name: "feat/base", Distance: 3},
+			},
+		}),
+	})
+	defer restore()
+
+	cfg, outR, errR := config.NewTestConfig()
+	cfg.ForceInteractive = true
+	var calls []selectCall
+	cfg.SelectFn = func(prompt, def string, options []string) (int, error) {
+		calls = append(calls, selectCall{prompt, def, options})
+		return 0, nil
+	}
+
+	err := runInit(cfg, &initOptions{})
+	output := collectOutput(cfg, outR, errR)
+	require.NoError(t, err, output)
+
+	require.Len(t, calls, 2, "feat/api has no offerable parents, so it is not prompted for")
+	assert.Equal(t, []string{"feat/api", "main (trunk)"}, calls[1].options,
+		"stacked feat/auth and feat/base below it are not offered")
+	assert.Equal(t, 1, strings.Count(output, "feat/auth is already in a stack"))
+
+	sf, err := stack.Load(gitDir)
+	require.NoError(t, err)
+	require.Len(t, sf.Stacks, 2)
+	assert.Equal(t, []string{"feat/api", "feat/ui"}, sf.Stacks[1].BranchNames())
+}
+
+func TestInit_Interactive_ParentLookupFailureSavesNothing(t *testing.T) {
+	gitDir := t.TempDir()
+	restore := git.SetOps(&git.MockOps{
+		GitDirFn:        func() (string, error) { return gitDir, nil },
+		DefaultBranchFn: func() (string, error) { return "main", nil },
+		CurrentBranchFn: func() (string, error) { return "feat/ui", nil },
+		BranchExistsFn:  func(string) (bool, error) { return true, nil },
+		AncestorBranchesFn: func(string, string) ([]git.AncestorBranch, error) {
+			return nil, fmt.Errorf("for-each-ref exploded")
+		},
+	})
+	defer restore()
+
+	cfg, outR, errR := config.NewTestConfig()
+	cfg.ForceInteractive = true
+	cfg.SelectFn = func(string, string, []string) (int, error) { return 0, nil }
+
+	err := runInit(cfg, &initOptions{})
+	output := collectOutput(cfg, outR, errR)
+	assert.ErrorIs(t, err, ErrSilent)
+	assert.Contains(t, output, "for-each-ref exploded")
+
+	sf, err := stack.Load(gitDir)
+	require.NoError(t, err)
+	assert.Empty(t, sf.Stacks)
 }

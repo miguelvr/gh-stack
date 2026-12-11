@@ -78,7 +78,9 @@ gh stack init [flags] [branches...]
 |------|-------------|
 | `-b, --base <branch>` | Trunk branch for the stack (defaults to the repository's default branch) |
 
-Initializes a new stack locally. In interactive mode (no arguments), prompts for a branch name and offers to use the current branch as the first layer.
+Initializes a new stack locally. In interactive mode (no arguments), prompts for a branch name or offers to use the current branch.
+
+When you use the current branch, `init` looks for the local branches it was built on: branches whose tips are in the current branch's history but not in the trunk. It asks you to choose a parent, listing the nearest one first and the trunk last, then repeats the question for the chosen parent until you pick the trunk or no candidates remain. The chosen branches become the lower layers of the stack. Branches that already belong to a stack, and branches below them, are not offered.
 
 When explicit branch names are given, existing branches are adopted automatically and any missing branches are created. The trunk defaults to the repository's default branch unless overridden with `--base`.
 
@@ -89,7 +91,7 @@ Enables `git rerere` automatically so that conflict resolutions are remembered a
 **Examples:**
 
 ```sh
-# Interactive — prompts for branch names
+# Interactive — prompts for branch names, or for the parents of the current branch
 gh stack init
 
 # Non-interactive — specify first branch upfront

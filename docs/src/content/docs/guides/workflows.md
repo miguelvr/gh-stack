@@ -373,6 +373,20 @@ gh stack init feat/auth feat/api feat/ui
 
 The order matters: branches are listed from bottom (closest to trunk) to top (furthest from trunk). Any PRs already open for these branches are detected and linked to the stack.
 
+If you are on the top branch, you can run `gh stack init` without arguments and choose **Use current branch**. `init` then finds the local branches that the current branch was built on and asks you to choose each parent in turn, nearest first, until you choose the trunk:
+
+```text
+? Choose a parent branch for feat/ui:
+> feat/api
+  feat/auth
+  main (trunk)
+? Choose a parent branch for feat/api:
+> feat/auth
+  main (trunk)
+```
+
+This produces the same stack as `gh stack init feat/auth feat/api feat/ui`.
+
 You can also mix existing and new branches in one command:
 
 ```sh

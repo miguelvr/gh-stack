@@ -1917,3 +1917,41 @@ func TestIntegration_Push_FallsBackWithoutPushOptionSupport(t *testing.T) {
 	require.NoError(t, d.Push("origin", []string{"b1"}, true, true))
 	assert.Equal(t, gitExec(t, cloneDir, "rev-parse", "b1"), remoteBranchSHA(t, bareDir, "b1"))
 }
+
+func TestIntegration_AncestorBranches(t *testing.T) {
+	dir := setupLocalRepo(t)
+	restore := withGitDir(t, dir)
+	defer restore()
+	d := &defaultOps{}
+
+	commit := func(msg string) {
+		gitExec(t, dir, "commit", "-q", "--allow-empty", "-m", msg)
+	}
+	gitExec(t, dir, "branch", "old", "main")
+	gitExec(t, dir, "checkout", "-q", "-b", "side")
+	commit("side 1")
+	gitExec(t, dir, "checkout", "-q", "-b", "auth", "main")
+	commit("auth 1")
+	commit("auth 2")
+	gitExec(t, dir, "checkout", "-q", "-b", "api")
+	commit("api 1")
+	gitExec(t, dir, "checkout", "-q", "-b", "ui")
+	commit("ui 1")
+	commit("ui 2")
+	gitExec(t, dir, "branch", "ui-copy", "ui")
+
+	got, err := d.AncestorBranches("refs/heads/ui", "refs/heads/main")
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []AncestorBranch{
+		{Name: "auth", Distance: 3},
+		{Name: "api", Distance: 2},
+		{Name: "ui-copy", Distance: 0},
+	}, got, "main, old (merged into main) and side (not under ui) are excluded")
+
+	got, err = d.AncestorBranches("refs/heads/auth", "refs/heads/main")
+	require.NoError(t, err)
+	assert.Empty(t, got)
+
+	_, err = d.AncestorBranches("refs/heads/missing", "refs/heads/main")
+	require.Error(t, err)
+}

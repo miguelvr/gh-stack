@@ -64,6 +64,7 @@ type Ops interface {
 	ConflictedFiles() ([]string, error)
 	FindConflictMarkers(filePath string) (*ConflictMarkerInfo, error)
 	IsAncestor(ancestor, descendant string) (bool, error)
+	AncestorBranches(head, base string) ([]AncestorBranch, error)
 	CommitExists(ref string) (bool, error)
 	RevParse(ref string) (string, error)
 	RevParseMulti(refs []string) ([]string, error)
@@ -532,6 +533,42 @@ func (d *defaultOps) IsAncestor(ancestor, descendant string) (bool, error) {
 		return false, nil
 	}
 	return false, err
+}
+
+func (d *defaultOps) AncestorBranches(head, base string) ([]AncestorBranch, error) {
+	headSHA, err := d.run("rev-parse", "--verify", "--quiet", head+"^{commit}")
+	if err != nil {
+		return nil, fmt.Errorf("resolve %s: %w", head, err)
+	}
+	out, err := d.run("for-each-ref", "--format=%(refname)%00%(objectname)",
+		"--merged="+head, "--no-merged="+base, "refs/heads/")
+	if err != nil {
+		return nil, err
+	}
+	var branches []AncestorBranch
+	for _, line := range strings.Split(out, "\n") {
+		ref, sha, ok := strings.Cut(line, "\x00")
+		if !ok {
+			continue
+		}
+		name := strings.TrimPrefix(ref, "refs/heads/")
+		if ref == head || name == head {
+			continue
+		}
+		distance := 0
+		if sha != headSHA {
+			count, err := d.run("rev-list", "--count", sha+".."+headSHA)
+			if err != nil {
+				return nil, fmt.Errorf("count commits from %s to %s: %w", name, head, err)
+			}
+			distance, err = strconv.Atoi(count)
+			if err != nil {
+				return nil, fmt.Errorf("count commits from %s to %s: %w", name, head, err)
+			}
+		}
+		branches = append(branches, AncestorBranch{Name: name, Distance: distance})
+	}
+	return branches, nil
 }
 
 func (d *defaultOps) CommitExists(ref string) (bool, error) {

@@ -423,6 +423,20 @@ func IsAncestor(ancestor, descendant string) (bool, error) {
 	return ops.IsAncestor(ancestor, descendant)
 }
 
+// AncestorBranch is a local branch whose tip is reachable from another
+// branch. Distance counts the commits between the branch tip and that head.
+type AncestorBranch struct {
+	Name     string
+	Distance int
+}
+
+// AncestorBranches lists local branches, other than head, whose tips are
+// reachable from head but not from base. These are the branches head may have
+// been built on top of since it diverged from base.
+func AncestorBranches(head, base string) ([]AncestorBranch, error) {
+	return ops.AncestorBranches(head, base)
+}
+
 // RevParse resolves a ref to its full SHA via git rev-parse.
 func RevParse(ref string) (string, error) {
 	return ops.RevParse(ref)

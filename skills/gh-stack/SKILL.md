@@ -52,7 +52,7 @@ Agent harnesses differ, so always pass the flags below instead of relying on tha
 | `gh stack view --json` | `gh stack view` | opens a TUI under a PTY |
 | `gh stack submit --auto` | `gh stack submit` | prompts for a title per new PR |
 | `gh stack merge <target> --yes` | `gh pr merge` | `gh pr merge` cannot merge a stack |
-| `gh stack init <branch>...` | `gh stack init` | prompts for branch names |
+| `gh stack init <branch>...` | `gh stack init` | prompts for branch names, or for the parents of the current branch |
 | `gh stack add <branch>` | `gh stack add` | prompts for a name, and fails even when piped |
 | `gh stack checkout <target>` | `gh stack checkout` | opens a selection menu |
 | `gh stack up` / `down` / `top` / `bottom` | `gh stack switch` | `switch` is menu-only |

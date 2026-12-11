@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/cli/go-gh/v2/pkg/prompter"
@@ -32,6 +33,11 @@ command. Existing branches are adopted automatically; missing branches are
 created. By default, the first branch is based on the default branch, and
 each subsequent branch is based on the previous one.
 
+When run without arguments on an existing branch, init looks for other local
+branches that the current branch was built on and asks you to pick each
+parent in turn, nearest first, until you choose the trunk. The chosen
+branches become the lower layers of the stack.
+
 Use --base to specify a different trunk branch.`,
 		Example: `  # Create a stack with a new branch
   $ gh stack init my-feature
@@ -41,6 +47,9 @@ Use --base to specify a different trunk branch.`,
 
   # Adopt existing branches into a stack (bottom to top)
   $ gh stack init feat/auth feat/api feat/ui
+
+  # From feat/ui, pick its parent branches interactively
+  $ gh stack init
 
   # Specify a different trunk branch
   $ gh stack init --base develop my-feature`,
@@ -177,7 +186,9 @@ func runInit(cfg *config.Config, opts *initOptions) error {
 			return err
 		}
 		if interactiveAdopted {
-			adopted[branches[0]] = true
+			for _, b := range branches {
+				adopted[b] = true
+			}
 		}
 	}
 
@@ -316,14 +327,21 @@ func resolveArgBranches(cfg *config.Config, opts *initOptions, sf *stack.StackFi
 
 // runInteractiveInit runs the interactive init flow: prints hint about
 // multi-branch args, then offers to use the current branch or create a new
-// one. Returns the branches and whether the branch was adopted (already
-// existed).
+// one. When the current branch is used, it also prompts for the local
+// branches it was built on. Returns the branches, bottom to top, and whether
+// they were adopted (already existed).
 func runInteractiveInit(cfg *config.Config, sf *stack.StackFile, trunk, trunkRef, currentBranch string) ([]string, bool, error) {
 	return runInteractiveInitWithPreflight(cfg, sf, trunk, trunkRef, currentBranch, nil)
 }
 
 func runInteractiveInitWithPreflight(cfg *config.Config, sf *stack.StackFile, trunk, trunkRef, currentBranch string, beforeCreate func(string) error) ([]string, bool, error) {
 	p := prompter.New(cfg.In, cfg.Out, cfg.Err)
+	selectFn := func(prompt, def string, opts []string) (int, error) {
+		if cfg.SelectFn != nil {
+			return cfg.SelectFn(prompt, def, opts)
+		}
+		return p.Select(prompt, def, opts)
+	}
 
 	cfg.Printf("Initializing a stack from %s.", trunk)
 	cfg.Printf("Have multiple branches already? Run: %s",
@@ -331,18 +349,13 @@ func runInteractiveInitWithPreflight(cfg *config.Config, sf *stack.StackFile, tr
 	cfg.Printf("")
 
 	var branchName string
+	var parents []string
 
 	if currentBranch != "" && currentBranch != trunk {
 		// On a non-trunk branch — offer select
 		options := []string{
-			fmt.Sprintf("Use current branch (%s) as the first layer", currentBranch),
+			fmt.Sprintf("Use current branch (%s)", currentBranch),
 			"Create a new branch",
-		}
-		selectFn := func(prompt, def string, opts []string) (int, error) {
-			if cfg.SelectFn != nil {
-				return cfg.SelectFn(prompt, def, opts)
-			}
-			return p.Select(prompt, def, opts)
 		}
 		selected, err := selectFn("What do you want to start with?", "", options)
 		if err != nil {
@@ -364,6 +377,11 @@ func runInteractiveInitWithPreflight(cfg *config.Config, sf *stack.StackFile, tr
 				return nil, false, ErrInvalidArgs
 			}
 			branchName = currentBranch
+			chain, err := promptParentChain(cfg, sf, trunk, trunkRef, currentBranch, selectFn)
+			if err != nil {
+				return nil, false, err
+			}
+			parents = chain
 		} else {
 			// Create a new branch — fall through to input prompt
 			name, err := promptBranchName(cfg)
@@ -406,7 +424,110 @@ func runInteractiveInitWithPreflight(cfg *config.Config, sf *stack.StackFile, tr
 		}
 	}
 
-	return []string{branchName}, wasAdopted, nil
+	return append(parents, branchName), wasAdopted, nil
+}
+
+// promptParentChain asks which local branch top was built on, then which
+// branch that parent was built on, and so on until the user picks the trunk
+// or no candidates remain. Candidates are local branches whose tips are
+// reachable from the branch being placed but not from the trunk, offered
+// nearest first. Branches that already belong to a stack are never offered,
+// and neither is anything below them. The result is ordered bottom to top and
+// does not include top.
+func promptParentChain(cfg *config.Config, sf *stack.StackFile, trunk, trunkRef, top string, selectFn func(string, string, []string) (int, error)) ([]string, error) {
+	chosen := map[string]bool{top: true, trunk: true}
+	reported := map[string]bool{}
+	var chain []string
+	child := top
+	for {
+		ancestors, err := git.AncestorBranches("refs/heads/"+child, trunkRef)
+		if err != nil {
+			cfg.Errorf("failed to find parent branches of %s: %s", child, err)
+			return nil, ErrSilent
+		}
+
+		var candidates []git.AncestorBranch
+		var stacked *git.AncestorBranch
+		for _, a := range ancestors {
+			if chosen[a.Name] {
+				continue
+			}
+			if isStackedBranch(sf, a.Name) {
+				if stacked == nil || a.Distance < stacked.Distance ||
+					(a.Distance == stacked.Distance && a.Name < stacked.Name) {
+					stacked = &a
+				}
+				continue
+			}
+			candidates = append(candidates, a)
+		}
+		if stacked != nil {
+			kept := candidates[:0]
+			for _, c := range candidates {
+				if c.Distance < stacked.Distance {
+					kept = append(kept, c)
+				}
+			}
+			candidates = kept
+			if !reported[stacked.Name] {
+				reported[stacked.Name] = true
+				cfg.Infof("%s is already in a stack, so neither it nor the branches below it are offered as parents",
+					stacked.Name)
+			}
+		}
+		if len(candidates) == 0 {
+			break
+		}
+		sort.SliceStable(candidates, func(i, j int) bool {
+			if candidates[i].Distance != candidates[j].Distance {
+				return candidates[i].Distance < candidates[j].Distance
+			}
+			return candidates[i].Name < candidates[j].Name
+		})
+
+		options := make([]string, 0, len(candidates)+1)
+		for _, c := range candidates {
+			options = append(options, c.Name)
+		}
+		options = append(options, fmt.Sprintf("%s (trunk)", trunk))
+
+		selected, err := selectFn(fmt.Sprintf("Choose a parent branch for %s:", child), options[0], options)
+		if err != nil {
+			if isInterruptError(err) {
+				if cfg.SelectFn == nil {
+					clearSelectPrompt(cfg, len(options))
+				}
+				printInterrupt(cfg)
+				return nil, ErrSilent
+			}
+			cfg.Errorf("failed to read selection: %s", err)
+			return nil, ErrSilent
+		}
+		if selected < 0 || selected >= len(candidates) {
+			break
+		}
+
+		parent := candidates[selected].Name
+		chosen[parent] = true
+		chain = append(chain, parent)
+		child = parent
+	}
+
+	// chain runs top-down; the stack is stored bottom-up.
+	for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
+		chain[i], chain[j] = chain[j], chain[i]
+	}
+	return chain, nil
+}
+
+// isStackedBranch reports whether name is a non-trunk layer of any stack.
+func isStackedBranch(sf *stack.StackFile, name string) bool {
+	for _, s := range sf.FindAllStacksForBranch(name) {
+		if s.IndexOf(name) >= 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // promptBranchName prompts the user for the name of the first branch.
