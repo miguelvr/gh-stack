@@ -41,7 +41,7 @@ type MockOps struct {
 	ConflictedFilesFn        func() ([]string, error)
 	FindConflictMarkersFn    func(string) (*ConflictMarkerInfo, error)
 	IsAncestorFn             func(string, string) (bool, error)
-	AncestorBranchesFn       func(string, string) ([]AncestorBranch, error)
+	AncestorBranchesFn       func(string, ...string) ([]AncestorBranch, error)
 	CommitExistsFn           func(string) (bool, error)
 	RevParseFn               func(string) (string, error)
 	RevParseMultiFn          func([]string) ([]string, error)
@@ -294,9 +294,9 @@ func (m *MockOps) IsAncestor(ancestor, descendant string) (bool, error) {
 	return false, nil
 }
 
-func (m *MockOps) AncestorBranches(head, base string) ([]AncestorBranch, error) {
+func (m *MockOps) AncestorBranches(head string, excludes ...string) ([]AncestorBranch, error) {
 	if m.AncestorBranchesFn != nil {
-		return m.AncestorBranchesFn(head, base)
+		return m.AncestorBranchesFn(head, excludes...)
 	}
 	return nil, nil
 }

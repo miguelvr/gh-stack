@@ -431,10 +431,11 @@ type AncestorBranch struct {
 }
 
 // AncestorBranches lists local branches, other than head, whose tips are
-// reachable from head but not from base. These are the branches head may have
-// been built on top of since it diverged from base.
-func AncestorBranches(head, base string) ([]AncestorBranch, error) {
-	return ops.AncestorBranches(head, base)
+// reachable from head but from none of excludes, nearest first. With the trunk
+// as the only exclude, these are the branches head may have been built on top
+// of since it diverged from the trunk. head and excludes are full ref names.
+func AncestorBranches(head string, excludes ...string) ([]AncestorBranch, error) {
+	return ops.AncestorBranches(head, excludes...)
 }
 
 // RevParse resolves a ref to its full SHA via git rev-parse.

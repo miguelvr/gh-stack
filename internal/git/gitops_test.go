@@ -1942,11 +1942,16 @@ func TestIntegration_AncestorBranches(t *testing.T) {
 
 	got, err := d.AncestorBranches("refs/heads/ui", "refs/heads/main")
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []AncestorBranch{
-		{Name: "auth", Distance: 3},
-		{Name: "api", Distance: 2},
+	assert.Equal(t, []AncestorBranch{
 		{Name: "ui-copy", Distance: 0},
-	}, got, "main, old (merged into main) and side (not under ui) are excluded")
+		{Name: "api", Distance: 2},
+		{Name: "auth", Distance: 3},
+	}, got, "nearest first; main, old (merged into main) and side (not under ui) are excluded")
+
+	got, err = d.AncestorBranches("refs/heads/ui", "refs/heads/main", "refs/heads/api")
+	require.NoError(t, err)
+	assert.Equal(t, []AncestorBranch{{Name: "ui-copy", Distance: 0}}, got,
+		"excluding api also excludes auth below it")
 
 	got, err = d.AncestorBranches("refs/heads/auth", "refs/heads/main")
 	require.NoError(t, err)

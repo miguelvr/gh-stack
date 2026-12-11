@@ -782,11 +782,12 @@ func TestInit_TwoPassValidation_InvalidRefName(t *testing.T) {
 }
 
 // ancestorMock returns an AncestorBranchesFn backed by a fixed table keyed by
-// the head ref.
-func ancestorMock(t *testing.T, table map[string][]git.AncestorBranch) func(string, string) ([]git.AncestorBranch, error) {
-	return func(head, base string) ([]git.AncestorBranch, error) {
-		assert.Equal(t, "refs/heads/main", base)
-		return table[head], nil
+// the head ref followed by the excluded refs, space separated.
+func ancestorMock(t *testing.T, table map[string][]git.AncestorBranch) func(string, ...string) ([]git.AncestorBranch, error) {
+	return func(head string, excludes ...string) ([]git.AncestorBranch, error) {
+		require.NotEmpty(t, excludes)
+		assert.Equal(t, "refs/heads/main", excludes[0])
+		return table[strings.Join(append([]string{head}, excludes...), " ")], nil
 	}
 }
 
@@ -804,12 +805,11 @@ func TestInit_Interactive_DetectsParentChain(t *testing.T) {
 		CurrentBranchFn: func() (string, error) { return "feat/ui", nil },
 		BranchExistsFn:  func(string) (bool, error) { return true, nil },
 		AncestorBranchesFn: ancestorMock(t, map[string][]git.AncestorBranch{
-			"refs/heads/feat/ui": {
-				{Name: "feat/auth", Distance: 5},
-				{Name: "main", Distance: 7},
+			"refs/heads/feat/ui refs/heads/main": {
 				{Name: "feat/api", Distance: 2},
+				{Name: "feat/auth", Distance: 5},
 			},
-			"refs/heads/feat/api": {{Name: "feat/auth", Distance: 3}},
+			"refs/heads/feat/api refs/heads/main": {{Name: "feat/auth", Distance: 3}},
 		}),
 		CreateBranchFn: func(string, string) error {
 			t.Fatal("adopting existing branches must not create any")
@@ -857,8 +857,8 @@ func TestInit_Interactive_TrunkEndsParentChain(t *testing.T) {
 		CurrentBranchFn: func() (string, error) { return "feat/ui", nil },
 		BranchExistsFn:  func(string) (bool, error) { return true, nil },
 		AncestorBranchesFn: ancestorMock(t, map[string][]git.AncestorBranch{
-			"refs/heads/feat/ui":  {{Name: "feat/api", Distance: 1}, {Name: "feat/auth", Distance: 2}},
-			"refs/heads/feat/api": {{Name: "feat/auth", Distance: 1}},
+			"refs/heads/feat/ui refs/heads/main":  {{Name: "feat/api", Distance: 1}, {Name: "feat/auth", Distance: 2}},
+			"refs/heads/feat/api refs/heads/main": {{Name: "feat/auth", Distance: 1}},
 		}),
 	})
 	defer restore()
@@ -897,15 +897,16 @@ func TestInit_Interactive_ParentChainStopsAtStackedBranch(t *testing.T) {
 		CurrentBranchFn: func() (string, error) { return "feat/ui", nil },
 		BranchExistsFn:  func(string) (bool, error) { return true, nil },
 		AncestorBranchesFn: ancestorMock(t, map[string][]git.AncestorBranch{
-			"refs/heads/feat/ui": {
+			"refs/heads/feat/ui refs/heads/main": {
 				{Name: "feat/api", Distance: 1},
 				{Name: "feat/auth", Distance: 2},
 				{Name: "feat/base", Distance: 4},
 			},
-			"refs/heads/feat/api": {
-				{Name: "feat/auth", Distance: 1},
-				{Name: "feat/base", Distance: 3},
+			// git drops feat/auth and feat/base once feat/auth is excluded.
+			"refs/heads/feat/ui refs/heads/main refs/heads/feat/auth": {
+				{Name: "feat/api", Distance: 1},
 			},
+			"refs/heads/feat/api refs/heads/main refs/heads/feat/auth": nil,
 		}),
 	})
 	defer restore()
@@ -940,7 +941,7 @@ func TestInit_Interactive_ParentLookupFailureSavesNothing(t *testing.T) {
 		DefaultBranchFn: func() (string, error) { return "main", nil },
 		CurrentBranchFn: func() (string, error) { return "feat/ui", nil },
 		BranchExistsFn:  func(string) (bool, error) { return true, nil },
-		AncestorBranchesFn: func(string, string) ([]git.AncestorBranch, error) {
+		AncestorBranchesFn: func(string, ...string) ([]git.AncestorBranch, error) {
 			return nil, fmt.Errorf("for-each-ref exploded")
 		},
 	})

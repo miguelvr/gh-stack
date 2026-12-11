@@ -1,12 +1,14 @@
 package git
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,7 +66,7 @@ type Ops interface {
 	ConflictedFiles() ([]string, error)
 	FindConflictMarkers(filePath string) (*ConflictMarkerInfo, error)
 	IsAncestor(ancestor, descendant string) (bool, error)
-	AncestorBranches(head, base string) ([]AncestorBranch, error)
+	AncestorBranches(head string, excludes ...string) ([]AncestorBranch, error)
 	CommitExists(ref string) (bool, error)
 	RevParse(ref string) (string, error)
 	RevParseMulti(refs []string) ([]string, error)
@@ -535,39 +537,34 @@ func (d *defaultOps) IsAncestor(ancestor, descendant string) (bool, error) {
 	return false, err
 }
 
-func (d *defaultOps) AncestorBranches(head, base string) ([]AncestorBranch, error) {
-	headSHA, err := d.run("rev-parse", "--verify", "--quiet", head+"^{commit}")
-	if err != nil {
-		return nil, fmt.Errorf("resolve %s: %w", head, err)
+func (d *defaultOps) AncestorBranches(head string, excludes ...string) ([]AncestorBranch, error) {
+	args := []string{"for-each-ref", "--format=%(refname)", "--merged=" + head}
+	for _, ex := range excludes {
+		args = append(args, "--no-merged="+ex)
 	}
-	out, err := d.run("for-each-ref", "--format=%(refname)%00%(objectname)",
-		"--merged="+head, "--no-merged="+base, "refs/heads/")
+	out, err := d.run(append(args, "refs/heads/")...)
 	if err != nil {
 		return nil, err
 	}
 	var branches []AncestorBranch
-	for _, line := range strings.Split(out, "\n") {
-		ref, sha, ok := strings.Cut(line, "\x00")
-		if !ok {
+	for _, ref := range strings.Fields(out) {
+		if ref == head {
 			continue
 		}
 		name := strings.TrimPrefix(ref, "refs/heads/")
-		if ref == head || name == head {
-			continue
-		}
-		distance := 0
-		if sha != headSHA {
-			count, err := d.run("rev-list", "--count", sha+".."+headSHA)
-			if err != nil {
-				return nil, fmt.Errorf("count commits from %s to %s: %w", name, head, err)
-			}
-			distance, err = strconv.Atoi(count)
-			if err != nil {
-				return nil, fmt.Errorf("count commits from %s to %s: %w", name, head, err)
+		count, err := d.run("rev-list", "--count", ref+".."+head)
+		if err == nil {
+			var distance int
+			if distance, err = strconv.Atoi(count); err == nil {
+				branches = append(branches, AncestorBranch{Name: name, Distance: distance})
+				continue
 			}
 		}
-		branches = append(branches, AncestorBranch{Name: name, Distance: distance})
+		return nil, fmt.Errorf("count commits from %s to %s: %w", name, head, err)
 	}
+	slices.SortFunc(branches, func(a, b AncestorBranch) int {
+		return cmp.Or(cmp.Compare(a.Distance, b.Distance), strings.Compare(a.Name, b.Name))
+	})
 	return branches, nil
 }
 
